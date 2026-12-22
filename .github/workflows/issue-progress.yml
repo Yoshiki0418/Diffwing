@@ -1,0 +1,38 @@
+name: Start issue on branch creation
+
+on: create
+
+permissions:
+  issues: write
+
+jobs:
+  start-issue:
+    if: github.event.ref_type == 'branch' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Move the open task to In progress
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pattern='^(feat|fix|refactor|test|docs|ci|chore|perf)/([1-9][0-9]*)-[a-z0-9]+(-[a-z0-9]+)*$'
+          [[ "$GITHUB_REF_NAME" =~ $pattern ]] || exit 0
+          number=${BASH_REMATCH[2]}
+          repo="repos/$GITHUB_REPOSITORY"
+          api=(gh api -H 'X-GitHub-Api-Version: 2026-03-10')
+          permission=$("${api[@]}" "$repo/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          [[ "$permission" == admin || "$permission" == write ]] || exit 0
+
+          # Never advance a parent issue, pull request or task already under review.
+          issue=$("${api[@]}" "$repo/issues/$number")
+          jq -e '
+            .state == "open" and .pull_request == null and
+            (.status.name == "Backlog" or .status.name == "Todo") and
+            (.sub_issues_summary.total // 0) == 0 and
+            all(.labels[]; (.name | ascii_downcase) != "type:epic")
+          ' <<< "$issue" >/dev/null || exit 0
+
+          "${api[@]}" -X PATCH "$repo/issues/$number" -f 'status=In progress' |
+            jq -e '.status.name == "In progress"'

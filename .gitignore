@@ -1,0 +1,35 @@
+# Python environments and build outputs
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Local test and analysis outputs
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+.DS_Store
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# Personal project instructions, drafts and learning records
+/AGENTS.md
+/REQUIREMENTS.md
+/dev-notes/
+
+# Keep old note paths private if a tool recreates them
+/docs/adr/
+/docs/learning/
+/docs/development.md
+/docs/notes/
+/docs/drafts/
