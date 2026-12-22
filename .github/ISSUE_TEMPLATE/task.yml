@@ -1,0 +1,31 @@
+name: タスク・子 Issue
+description: 1 ブランチ、1 PR で完了できる機能追加や改善を計画します。
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目的
+      description: 現状の困りごとと、変更後にできることを書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 作業範囲
+      placeholder: |
+        - [ ] 非対話実行でイベントを JSON Lines として出力する
+        - [ ] 標準出力に進捗表示が混ざらないことをテストする
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完了条件と確認方法
+      placeholder: "- [ ] 固定応答で実行し、標準出力の全行を JSON として解析できる"
+    validations:
+      required: true
+  - type: input
+    id: dependencies
+    attributes:
+      label: 先に完了が必要な Issue
+      description: 親子関係は GitHub の Sub-issue 機能で設定してください。

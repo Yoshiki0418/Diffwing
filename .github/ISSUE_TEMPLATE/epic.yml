@@ -1,0 +1,26 @@
+name: 親 Issue
+description: 複数の PR にまたがる目標と、全体の完了条件を整理します。
+labels: ["type:epic"]
+body:
+  - type: markdown
+    attributes:
+      value: 作成後に GitHub の「Add sub-issue」で作業を紐づけます。全体の完了条件を確認してから、この親 Issue を閉じます。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目的と対象範囲
+      description: 誰が何をできるようになるか、今回の対象外は何かを書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 全体の完了条件
+      description: 子 Issue の変更を組み合わせて確認する操作と期待結果を書いてください。
+      placeholder: "- [ ] 同じ依頼を対話と非対話で実行し、同じ回答を取得できる"
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依存する Issue と着手順
