@@ -4,14 +4,22 @@ set -euo pipefail
 
 stop() { printf '%s\n' "$1" >&2; exit 1; }
 
+require_clean_tree() {
+  local changes
+  changes=$(git status --porcelain)
+  [[ -z "$changes" ]] || stop '未コミットの変更があります。対象の差分を確認してください。'
+}
+
 branch=$(git branch --show-current)
 pattern='^(feat|fix|refactor|test|docs|ci|chore|perf)/([1-9][0-9]*)-[a-z0-9]+(-[a-z0-9]+)*$'
 [[ "$branch" =~ $pattern ]] || stop '作業ブランチ名には feat/123-short-name の形式を使ってください。'
 number=${BASH_REMATCH[2]}
-[[ -z $(git status --porcelain) ]] || stop '未コミットの変更があります。対象の差分を確認してください。'
+commit=$(git rev-parse --verify HEAD)
+require_clean_tree
 
 # Only publish a branch of the repository selected by origin. Forks use gh directly.
-origin=$(git remote get-url --push origin)
+origin=$(git remote get-url --push --all origin)
+[[ "$origin" != *$'\n'* ]] || stop 'origin の push 先は 1 つだけ設定してください。'
 case "$origin" in
   https://github.com/*) repo=${origin#https://github.com/} ;;
   git@github.com:*) repo=${origin#git@github.com:} ;;
@@ -31,7 +39,15 @@ existing=$(gh pr list --repo "$repo" --base main --head "$branch" --state all \
 [[ -z "$existing" || "$existing" == OPEN\ * ]] || stop "終了済みの PR があります。 $existing"
 
 make check
-git push --set-upstream origin "HEAD:refs/heads/$branch"
+require_clean_tree
+[[ $(git branch --show-current) == "$branch" && $(git rev-parse --verify HEAD) == "$commit" ]] ||
+  stop '検査中にブランチまたはコミットが変わりました。差分を確認してやり直してください。'
+[[ $(git remote get-url --push --all origin) == "$origin" ]] ||
+  stop '検査中に origin の push 先が変わりました。'
+
+# A commit ID pins the source even if HEAD moves. Set tracking separately.
+git push --no-follow-tags origin "$commit:refs/heads/$branch"
+git branch --set-upstream-to="origin/$branch" "$branch"
 if [[ -n "$existing" ]]; then
   printf '%s\n' "${existing#OPEN }"
 else
