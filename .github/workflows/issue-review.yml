@@ -11,6 +11,8 @@ permissions:
 
 concurrency:
   group: issue-review-${{ github.event.pull_request.number }}
+  # A rerun of an old commit must not displace a pending run for the latest push.
+  queue: max
 
 jobs:
   review-issue:
