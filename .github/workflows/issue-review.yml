@@ -1,0 +1,75 @@
+name: Move linked issue to review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, edited, synchronize]
+
+permissions:
+  pull-requests: read
+  issues: write
+
+concurrency:
+  group: issue-review-${{ github.event.pull_request.number }}
+
+jobs:
+  review-issue:
+    if: >-
+      !github.event.repository.fork &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # Use GitHub metadata only. Never check out or run the PR's code in this job.
+      - name: Move the matching open task from In progress to In review
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          pattern='^(feat|fix|refactor|test|docs|ci|chore|perf)/([1-9][0-9]*)-[a-z0-9]+(-[a-z0-9]+)*$'
+          [[ "$GITHUB_HEAD_REF" =~ $pattern ]] || exit 0
+          number=${BASH_REMATCH[2]}
+          repo="repos/$GITHUB_REPOSITORY"
+          api=(gh api -H 'X-GitHub-Api-Version: 2026-03-10')
+          permission=$("${api[@]}" "$repo/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          [[ "$permission" == admin || "$permission" == write ]] || exit 0
+
+          # Re-read the PR in case it changed while this run was queued.
+          pr=$(gh api graphql -f owner="$GITHUB_REPOSITORY_OWNER" -f name="${GITHUB_REPOSITORY#*/}" \
+            -F number="$PR_NUMBER" -f query='
+              query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    state isDraft baseRefName headRefName headRefOid
+                    headRepository { nameWithOwner }
+                    closingIssuesReferences(first: 2) {
+                      totalCount
+                      nodes { number repository { nameWithOwner } }
+                    }
+                  }
+                }
+              }' --jq '.data.repository.pullRequest')
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_HEAD_REF" \
+            --arg sha "$HEAD_SHA" --arg number "$number" '
+            .state == "OPEN" and .isDraft == false and .baseRefName == "main" and
+            .headRepository.nameWithOwner == $repo and .headRefName == $branch and
+            .headRefOid == $sha and .closingIssuesReferences.totalCount == 1 and
+            (.closingIssuesReferences.nodes[0] |
+              .repository.nameWithOwner == $repo and (.number | tostring) == $number)
+          ' <<< "$pr" >/dev/null || exit 0
+
+          # Changing the status of a closed issue could reopen it.
+          issue=$("${api[@]}" "$repo/issues/$number")
+          jq -e '
+            .state == "open" and .pull_request == null and .status.name == "In progress" and
+            .sub_issues_summary.total == 0 and
+            all(.labels[]; (.name | ascii_downcase) != "type:epic")
+          ' <<< "$issue" >/dev/null || exit 0
+
+          "${api[@]}" -X PATCH "$repo/issues/$number" -f 'status=In review' |
+            jq -e '.state == "open" and .status.name == "In review"'
+          echo "Moved issue #$number to In review for PR #$PR_NUMBER."
