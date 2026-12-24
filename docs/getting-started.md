@@ -1,6 +1,6 @@
-# macOS で Diffwing の読込みを確認する
+# macOS で Diffwing のヘルプを表示する
 
-現在の開発版で確認できるのは、Python が Diffwing をパッケージとして読み込めるところまでです。AI に作業を依頼する CLI はまだ使えません。この確認に API キーや GPU は不要です。
+現在の開発版では、CLI を起動してヘルプを表示できます。API キーや GPU は不要です。AI に作業を依頼する機能は開発中です。
 
 ## 必要なもの
 
@@ -13,13 +13,15 @@
 ターミナルで、`pyproject.toml` と `uv.lock` がある Diffwing のフォルダに移動し、次のコマンドを実行します。
 
 ```sh
-uv run --locked --managed-python --no-dev python -c "import diffwing; print(diffwing.__name__)"
+uv run --locked --managed-python --no-dev diffwing --help
 ```
 
-uv がプロジェクト用の Python と必要なライブラリを用意します。最後に次の行が表示されれば、パッケージを読み込めています。
+uv がプロジェクト用の Python と必要なライブラリを用意します。`Usage: diffwing [OPTIONS]` と `--help` の説明が表示されれば、起動に成功しています。
 
-```text
-diffwing
+Python のモジュールとしても同じヘルプを表示できます。
+
+```sh
+uv run --locked --managed-python --no-dev python -m diffwing --help
 ```
 
 ## うまくいかないとき
