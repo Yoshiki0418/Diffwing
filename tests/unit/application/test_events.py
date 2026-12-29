@@ -72,6 +72,8 @@ def test_rejects_invalid_events(change: dict[str, object]) -> None:
 def test_failure_requires_error_information(payload: dict[str, object]) -> None:
     event = EVENT.validate_python({**HEADER, **payload}).model_dump()
     event["data"]["status"] = "failed"
+    for name in ("text", "sources", "phase"):
+        event["data"].pop(name, None)
     with pytest.raises(ValidationError):
         EVENT.validate_python(event)
 

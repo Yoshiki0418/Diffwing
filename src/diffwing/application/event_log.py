@@ -34,6 +34,7 @@ class EventLog:
         self._turn_id = turn_id
         self._events: list[TurnEvent] = []
         self._condition = asyncio.Condition()
+        self._broken = False
 
     @property
     def _last(self) -> TurnEvent | None:
@@ -42,6 +43,8 @@ class EventLog:
     @property
     def status(self) -> TurnStatus:
         """履歴と別に終了フラグを更新すると、終了通知と状態が食い違い得る。"""
+        if self._broken:
+            return TurnStatus.FAILED
         last = self._last
         if last is None:
             return TurnStatus.PENDING
@@ -51,11 +54,20 @@ class EventLog:
 
     async def append(self, data: EventData) -> TurnEvent:
         async with self._condition:
+            if self._broken:
+                raise RuntimeError("Turn history is incomplete")
             self._check_transition(data)
             event = self._make_event(data)
             self._events.append(event)
             self._condition.notify_all()
             return event
+
+    async def abort(self) -> None:
+        """記録処理自体が壊れた場合も、終端を待つ購読者を取り残さない。"""
+        async with self._condition:
+            if not isinstance(self._last, TurnCompletedEvent):
+                self._broken = True
+                self._condition.notify_all()
 
     def _check_transition(self, data: EventData) -> None:
         # 現段階では同じ Turn の Item は順に実行する。
@@ -101,12 +113,18 @@ class EventLog:
         cursor = after_seq
 
         def ready() -> bool:
-            return cursor < len(self._events) or isinstance(self._last, TurnCompletedEvent)
+            return (
+                cursor < len(self._events)
+                or self._broken
+                or isinstance(self._last, TurnCompletedEvent)
+            )
 
         while True:
             async with self._condition:
                 await self._condition.wait_for(ready)
                 if cursor == len(self._events):
+                    if self._broken:
+                        raise RuntimeError("Turn history is incomplete")
                     return
                 # seq は 1 始まりなので、既読番号は次に読むリストの添字と一致する。
                 event = self._events[cursor]
