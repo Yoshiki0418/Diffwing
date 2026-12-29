@@ -34,6 +34,7 @@ name = "diffwing"
 version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
+    { name = "pydantic" },
     { name = "rich" },
     { name = "typer" },
 ]
@@ -48,6 +49,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "pydantic", specifier = ">=2.14.4,<3" },
     { name = "rich", specifier = ">=15.0.0" },
     { name = "typer", specifier = ">=0.29.5" },
 ]
