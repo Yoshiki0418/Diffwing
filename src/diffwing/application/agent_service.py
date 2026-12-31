@@ -15,34 +15,52 @@ from .events import (
     TurnStartedData,
 )
 from .requests import StartTurnRequest
+from .thread_manager import ThreadManager
+from .turn_registry import TurnRegistry
 from .turn_state import TurnState
 
 type Responder = Callable[[StartTurnRequest], Awaitable[str]]
 
 
-class TurnService:
-    """呼び出し側が与えた応答処理を実行し、インスタンス内で履歴を保持する。"""
+class AgentService:
+    """依頼の受付・非同期実行・購読をつなぐ共通の操作窓口。"""
 
-    def __init__(self, responder: Responder) -> None:
+    def __init__(
+        self,
+        responder: Responder,
+        *,
+        thread_manager: ThreadManager | None = None,
+        turn_registry: TurnRegistry | None = None,
+    ) -> None:
         self._responder = responder
-        self._turns: dict[str, TurnState] = {}
+        self._thread_manager = thread_manager if thread_manager is not None else ThreadManager()
+        self._turn_registry = turn_registry if turn_registry is not None else TurnRegistry()
 
     async def start_turn(self, request: StartTurnRequest) -> str:
         """応答の完了を待たず、購読に使う ID を返す。"""
         if not isinstance(request, StartTurnRequest):
             raise TypeError("start_turn requires a StartTurnRequest")
         turn_id = f"turn_{uuid4().hex}"
-        thread_id = request.thread_id or f"thread_{uuid4().hex}"
-        state = TurnState(thread_id=thread_id, turn_id=turn_id)
-        task = asyncio.create_task(self._run_turn(state, request), name=turn_id)
-        state.task = task
-        self._turns[turn_id] = state
-        task.add_done_callback(lambda done: self._on_turn_done(state, done))
+        # 会話への関連付けから実行予約まで、他の依頼に処理を渡さない。
+        with self._thread_manager.link_turn(
+            turn_id, thread_id=request.thread_id, workspace_id=request.workspace_id
+        ) as thread:
+            state = TurnState(thread_id=thread.thread_id, turn_id=turn_id)
+            self._turn_registry.register_turn(state)
+            run = self._run_turn(state, request)
+            try:
+                task = asyncio.create_task(run, name=turn_id)
+            except BaseException:
+                run.close()
+                self._turn_registry.remove_turn(turn_id)
+                raise
+            state.task = task
+            task.add_done_callback(lambda done: self._on_turn_done(state, done))
         return turn_id
 
     def watch(self, turn_id: str, after_seq: int = 0) -> AsyncIterator[TurnEvent]:
         """指定した Turn を購読する。未知の ID は受け付けない。"""
-        return self._turns[turn_id].event_log.watch(after_seq)
+        return self._turn_registry.get_turn(turn_id).event_log.watch(after_seq)
 
     @staticmethod
     def _on_turn_done(state: TurnState, task: asyncio.Task[None]) -> None:
