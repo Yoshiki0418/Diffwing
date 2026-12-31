@@ -2,12 +2,12 @@
 
 import asyncio
 
-from diffwing.application import StartTurnRequest, TurnService
+from diffwing.application import AgentService, StartTurnRequest
 from diffwing.providers.mock.fixed import fixed_response
 
 
 async def test_fixed_response_and_replay_from_cursor() -> None:
-    service = TurnService(responder=fixed_response)
+    service = AgentService(responder=fixed_response)
     request = StartTurnRequest(request_id="req_a", prompt="挨拶してください")
 
     async with asyncio.timeout(5):
@@ -30,6 +30,34 @@ async def test_fixed_response_and_replay_from_cursor() -> None:
     assert exhausted == []
 
 
+async def test_continuing_and_starting_threads_keep_turn_histories_separate() -> None:
+    service = AgentService(responder=fixed_response)
+    async with asyncio.timeout(5):
+        first_id = await service.start_turn(StartTurnRequest(request_id="req_a", prompt="最初"))
+        first = [event async for event in service.watch(first_id)]
+        thread_id = first[0].thread_id
+        second_id = await service.start_turn(
+            StartTurnRequest(request_id="req_b", prompt="続き", thread_id=thread_id)
+        )
+        second = [event async for event in service.watch(second_id)]
+        third_id = await service.start_turn(StartTurnRequest(request_id="req_c", prompt="別の話題"))
+        third = [event async for event in service.watch(third_id)]
+        replay = [event async for event in service.watch(first_id)]
+
+    assert len({first_id, second_id, third_id}) == 3
+    assert third[0].thread_id != thread_id
+    for events, turn_id, thread, request_id in [
+        (first, first_id, thread_id, "req_a"),
+        (second, second_id, thread_id, "req_b"),
+        (third, third_id, third[0].thread_id, "req_c"),
+    ]:
+        assert [event.seq for event in events] == [1, 2, 3, 4]
+        assert all(event.turn_id == turn_id and event.thread_id == thread for event in events)
+        start = events[0]
+        assert start.type == "turn.started" and start.data.request_id == request_id
+    assert replay == first
+
+
 async def test_failure_reaches_live_and_late_watchers_without_exception_text() -> None:
     release = asyncio.Event()
 
@@ -37,7 +65,7 @@ async def test_failure_reaches_live_and_late_watchers_without_exception_text() -
         await release.wait()
         raise RuntimeError("private-error-detail")
 
-    service = TurnService(responder=fail)
+    service = AgentService(responder=fail)
     async with asyncio.timeout(5):
         turn_id = await service.start_turn(StartTurnRequest(request_id="req_a", prompt="失敗例"))
         stream = service.watch(turn_id)
@@ -68,7 +96,7 @@ async def test_interleaved_turns_keep_separate_histories() -> None:
             await release_first.wait()
         return request.prompt
 
-    service = TurnService(responder=respond)
+    service = AgentService(responder=respond)
     a = StartTurnRequest(request_id="req_a", prompt="先に開始")
     b = StartTurnRequest(request_id="req_b", prompt="先に終了")
     async with asyncio.timeout(5):
