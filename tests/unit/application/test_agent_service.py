@@ -6,13 +6,21 @@ from types import CoroutineType
 
 import pytest
 
-from diffwing.application import AgentService, CancelResult, StartTurnRequest, TurnNotFoundError
+from diffwing.application import (
+    AgentService,
+    CancelResult,
+    StartTurnRequest,
+    TurnNotFoundError,
+    WorkspaceContext,
+)
 from diffwing.application.enums import MessagePhase, TurnStatus
 from diffwing.application.event_log import EventData, EventLog
 from diffwing.application.events import TurnCompletedEvent
 from diffwing.application.thread_manager import ThreadManager
 from diffwing.application.turn_registry import TurnRegistry
 from diffwing.providers.mock.fixed import fixed_response
+
+CONTEXT = WorkspaceContext(owner_uid=1001, workspace_id="/repo")
 
 
 async def test_start_returns_before_response_and_releases_only_the_finished_task() -> None:
@@ -31,7 +39,7 @@ async def test_start_returns_before_response_and_releases_only_the_finished_task
     turns = TurnRegistry()
     service = AgentService(responder=respond, thread_manager=threads, turn_registry=turns)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(request)
+        turn_id = await service.start_turn(request, context=CONTEXT)
         state = turns.get_turn(turn_id)
         try:
             await entered.wait()
@@ -64,7 +72,7 @@ async def test_start_returns_before_response_and_releases_only_the_finished_task
 async def test_turn_not_owned_by_this_service_is_unknown() -> None:
     owner = AgentService(responder=fixed_response)
     other = AgentService(responder=fixed_response)
-    turn_id = await owner.start_turn(StartTurnRequest(prompt="挨拶"))
+    turn_id = await owner.start_turn(StartTurnRequest(prompt="挨拶"), context=CONTEXT)
     with pytest.raises(TurnNotFoundError):
         other.watch(turn_id)
     with pytest.raises(TurnNotFoundError):
@@ -85,9 +93,13 @@ async def test_thread_keeps_ids_in_start_order_even_when_second_finishes_first()
     turns = TurnRegistry()
     service = AgentService(respond, thread_manager=threads, turn_registry=turns)
     async with asyncio.timeout(3):
-        first = await service.start_turn(StartTurnRequest(prompt="先", thread_id="a"))
+        first = await service.start_turn(
+            StartTurnRequest(prompt="先", thread_id="a"), context=CONTEXT
+        )
         try:
-            second = await service.start_turn(StartTurnRequest(prompt="後", thread_id="a"))
+            second = await service.start_turn(
+                StartTurnRequest(prompt="後", thread_id="a"), context=CONTEXT
+            )
             history = [event async for event in service.watch(second)]
             assert len(history) == 4
             assert service.cancel(second) is CancelResult.ALREADY_COMPLETED
@@ -105,20 +117,37 @@ async def test_thread_keeps_ids_in_start_order_even_when_second_finishes_first()
     assert turns.get_turn(second).status == TurnStatus.SUCCEEDED
 
 
-async def test_thread_cannot_be_reused_in_another_workspace() -> None:
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(WorkspaceContext(owner_uid=1002, workspace_id="/repo"), id="other-owner"),
+        pytest.param(WorkspaceContext(owner_uid=1001, workspace_id="/elsewhere"), id="other-root"),
+    ],
+)
+async def test_thread_cannot_be_reused_outside_its_context(other: WorkspaceContext) -> None:
     threads = ThreadManager()
     service = AgentService(fixed_response, thread_manager=threads)
-    first = StartTurnRequest(prompt="依頼", thread_id="a", workspace_id="one")
-    turn_id = await service.start_turn(first)
+    first = StartTurnRequest(prompt="依頼", thread_id="a", workspace_id=CONTEXT.workspace_id)
+    turn_id = await service.start_turn(first, context=CONTEXT)
     async with asyncio.timeout(3):
         assert len([event async for event in service.watch(turn_id)]) == 4
 
-    for workspace in ("two", None):
-        with pytest.raises(ValueError, match="workspace"):
-            await service.start_turn(
-                StartTurnRequest(prompt="別の場所", thread_id="a", workspace_id=workspace)
-            )
-    assert threads.get_thread("a").turn_ids == [turn_id]
+    # 依頼に作業場所がなくても、受付側の所有者と作業場所の組で照合する。
+    with pytest.raises(ValueError, match="owner|workspace"):
+        await service.start_turn(StartTurnRequest(prompt="続き", thread_id="a"), context=other)
+    thread = threads.get_thread("a")
+    assert thread.context == CONTEXT
+    assert thread.turn_ids == [turn_id]
+
+
+async def test_request_workspace_cannot_override_context_even_for_a_new_thread() -> None:
+    threads = ThreadManager()
+    service = AgentService(fixed_response, thread_manager=threads)
+    request = StartTurnRequest(prompt="依頼", thread_id="a", workspace_id="/elsewhere")
+    with pytest.raises(ValueError, match="workspace"):
+        await service.start_turn(request, context=CONTEXT)
+    with pytest.raises(KeyError):
+        threads.get_thread("a")
 
 
 async def test_task_creation_failure_rolls_back_the_registration(
@@ -137,13 +166,13 @@ async def test_task_creation_failure_rolls_back_the_registration(
     with monkeypatch.context() as patch:
         patch.setattr(asyncio, "create_task", reject_task)
         with pytest.raises(RuntimeError, match="task rejected"):
-            await service.start_turn(request)
+            await service.start_turn(request, context=CONTEXT)
     with pytest.raises(KeyError):
         threads.get_thread("a")
     with pytest.raises(TurnNotFoundError):
         turns.get_turn(rejected[0])
 
-    turn_id = await service.start_turn(request)
+    turn_id = await service.start_turn(request, context=CONTEXT)
     async with asyncio.timeout(3):
         assert len([event async for event in service.watch(turn_id)]) == 4
     assert threads.get_thread("a").turn_ids == [turn_id]
@@ -166,7 +195,7 @@ async def test_response_task_creation_failure_closes_coroutine_and_ends_watch(
     service = AgentService(fixed_response, turn_registry=turns)
     monkeypatch.setattr(asyncio.get_running_loop(), "call_exception_handler", reports.append)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(StartTurnRequest(prompt="応答開始失敗"))
+        turn_id = await service.start_turn(StartTurnRequest(prompt="応答開始失敗"), context=CONTEXT)
         monkeypatch.setattr(asyncio, "create_task", reject_response)
         stream = service.watch(turn_id)
         assert (await anext(stream)).type == "turn.started"
@@ -185,7 +214,7 @@ async def test_invalid_response_gives_a_single_failed_terminal_event() -> None:
         return "  "
 
     service = AgentService(responder=blank)
-    turn_id = await service.start_turn(StartTurnRequest(prompt="挨拶"))
+    turn_id = await service.start_turn(StartTurnRequest(prompt="挨拶"), context=CONTEXT)
     async with asyncio.timeout(3):
         events = [event async for event in service.watch(turn_id)]
     terminals = [event for event in events if isinstance(event, TurnCompletedEvent)]
@@ -207,7 +236,7 @@ async def test_interrupted_producer_does_not_leave_watchers_waiting() -> None:
     turns = TurnRegistry()
     service = AgentService(responder=blocked, turn_registry=turns)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(StartTurnRequest(prompt="中断例"))
+        turn_id = await service.start_turn(StartTurnRequest(prompt="中断例"), context=CONTEXT)
         await entered.wait()
         stream = service.watch(turn_id)
         assert (await anext(stream)).seq == 1
@@ -234,7 +263,7 @@ async def test_recording_failure_ends_watch_and_reports_only_error_type(
     turns = TurnRegistry()
     service = AgentService(responder=fixed_response, turn_registry=turns)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(StartTurnRequest(prompt="記録失敗"))
+        turn_id = await service.start_turn(StartTurnRequest(prompt="記録失敗"), context=CONTEXT)
         with pytest.raises(RuntimeError, match="incomplete"):
             await anext(service.watch(turn_id))
 

@@ -3,10 +3,19 @@ from io import BytesIO, StringIO, TextIOWrapper
 
 import pytest
 
-from diffwing.application import AgentService, StartTurnRequest, TurnEvent
+from diffwing.application import AgentService, StartTurnRequest, TurnEvent, WorkspaceContext
 from diffwing.application.agent_service import Responder
 from diffwing.providers.mock.fixed import fixed_response
 from diffwing.tui.interactive import run_interactive
+
+
+@pytest.fixture(autouse=True)
+def trusted_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 端末操作の試験は実際の利用者設定から切り離す。判定は結合試験で確認する。
+    context = WorkspaceContext(owner_uid=1001, workspace_id="/repo")
+    monkeypatch.setattr(
+        "diffwing.tui.interactive.resolve_workspace_context", lambda *a, **kw: context
+    )
 
 
 class Terminal(StringIO):
@@ -106,8 +115,8 @@ def test_interrupt_keeps_the_thread_and_does_not_consume_piped_requests() -> Non
     prompts: list[str] = []
 
     class CancelFirstTurn(RecordingService):
-        async def start_turn(self, request: StartTurnRequest) -> str:
-            turn_id = await super().start_turn(request)
+        async def start_turn(self, request: StartTurnRequest, *, context: WorkspaceContext) -> str:
+            turn_id = await super().start_turn(request, context=context)
             if not self.thread_ids:
                 self.cancel(turn_id)
             return turn_id
@@ -136,7 +145,7 @@ def test_interrupt_keeps_the_thread_and_does_not_consume_piped_requests() -> Non
 @pytest.mark.parametrize("errors", ["strict", "surrogateescape"])
 def test_invalid_input_is_rejected_before_start(errors: str) -> None:
     class NoStart(AgentService):
-        async def start_turn(self, request: StartTurnRequest) -> str:
+        async def start_turn(self, request: StartTurnRequest, *, context: WorkspaceContext) -> str:
             pytest.fail("不正な入力で実行を開始した")
 
     stdout, stderr = StringIO(), StringIO()

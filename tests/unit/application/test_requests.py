@@ -45,7 +45,8 @@ def test_rejects_blank_input(prompt: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "invalid", [{"schema_version": "2.0"}, {"request_id": ""}, {"allow_shell": True}]
+    "invalid",
+    [{"schema_version": "2.0"}, {"request_id": ""}, {"allow_shell": True}, {"owner_uid": 1002}],
 )
 def test_rejects_invalid_request_fields(invalid: dict[str, object]) -> None:
     with pytest.raises(ValidationError):

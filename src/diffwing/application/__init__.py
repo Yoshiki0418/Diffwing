@@ -5,6 +5,7 @@ from .enums import CancelResult
 from .events import TurnEvent
 from .requests import ContextItem, StartTurnRequest
 from .turn_registry import TurnNotFoundError
+from .workspace_context import WorkspaceContext
 
 __all__ = [
     "AgentService",
@@ -13,4 +14,5 @@ __all__ = [
     "StartTurnRequest",
     "TurnEvent",
     "TurnNotFoundError",
+    "WorkspaceContext",
 ]

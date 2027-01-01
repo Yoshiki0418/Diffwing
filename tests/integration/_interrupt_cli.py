@@ -4,7 +4,7 @@ import asyncio
 import signal
 
 from diffwing import application
-from diffwing.application import StartTurnRequest
+from diffwing.application import StartTurnRequest, WorkspaceContext
 from diffwing.cli.main import main
 from diffwing.providers.mock import fixed
 
@@ -12,8 +12,8 @@ original = fixed.fixed_response
 
 
 class InterruptAtStart(application.AgentService):
-    async def start_turn(self, request: StartTurnRequest) -> str:
-        turn_id = await super().start_turn(request)
+    async def start_turn(self, request: StartTurnRequest, *, context: WorkspaceContext) -> str:
+        turn_id = await super().start_turn(request, context=context)
         if request.prompt == "early":
             signal.raise_signal(signal.SIGINT)
         return turn_id

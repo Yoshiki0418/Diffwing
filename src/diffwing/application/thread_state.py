@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass, field
 
+from .workspace_context import WorkspaceContext
 
-@dataclass(slots=True)
+
+@dataclass(frozen=True, slots=True)
 class ThreadState:
     thread_id: str
-    workspace_id: str | None = None
+    context: WorkspaceContext
     turn_ids: list[str] = field(default_factory=list, init=False)

@@ -4,10 +4,18 @@ import asyncio
 
 import pytest
 
-from diffwing.application import AgentService, CancelResult, StartTurnRequest, TurnEvent
+from diffwing.application import (
+    AgentService,
+    CancelResult,
+    StartTurnRequest,
+    TurnEvent,
+    WorkspaceContext,
+)
 from diffwing.application.enums import ItemStatus, TurnStatus
 from diffwing.application.event_log import EventData, EventLog
 from diffwing.providers.mock.fixed import fixed_response
+
+CONTEXT = WorkspaceContext(owner_uid=1001, workspace_id="/repo")
 
 
 async def test_cancel_before_execution_records_only_turn_events() -> None:
@@ -16,7 +24,7 @@ async def test_cancel_before_execution_records_only_turn_events() -> None:
 
     service = AgentService(unexpected)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(StartTurnRequest(prompt="実行前"))
+        turn_id = await service.start_turn(StartTurnRequest(prompt="実行前"), context=CONTEXT)
         assert service.cancel(turn_id) is CancelResult.ACCEPTED
         assert service.cancel(turn_id) is CancelResult.ALREADY_CANCELLING
         start, end = [event async for event in service.watch(turn_id)]
@@ -51,7 +59,7 @@ async def test_duplicate_cancel_during_cleanup_preserves_one_terminal(late_answe
 
     service = AgentService(respond)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(StartTurnRequest(prompt="応答待ち"))
+        turn_id = await service.start_turn(StartTurnRequest(prompt="応答待ち"), context=CONTEXT)
         try:
             await entered.wait()
             stream = service.watch(turn_id)
@@ -94,7 +102,7 @@ async def test_cancel_between_final_answer_and_turn_end_preserves_success(
 
     monkeypatch.setattr(EventLog, "append", cancel_after_answer)
     async with asyncio.timeout(3):
-        turn_id = await service.start_turn(StartTurnRequest(prompt="回答確定後"))
+        turn_id = await service.start_turn(StartTurnRequest(prompt="回答確定後"), context=CONTEXT)
         _, _, answer, end = [event async for event in service.watch(turn_id)]
 
     assert attempts == [CancelResult.ALREADY_COMPLETED]
@@ -113,8 +121,12 @@ async def test_cancel_targets_only_the_specified_turn_in_a_thread() -> None:
 
     service = AgentService(respond)
     async with asyncio.timeout(3):
-        first = await service.start_turn(StartTurnRequest(thread_id="a", prompt="先"))
-        second = await service.start_turn(StartTurnRequest(thread_id="a", prompt="後"))
+        first = await service.start_turn(
+            StartTurnRequest(thread_id="a", prompt="先"), context=CONTEXT
+        )
+        second = await service.start_turn(
+            StartTurnRequest(thread_id="a", prompt="後"), context=CONTEXT
+        )
         try:
             for ready in entered.values():
                 await ready.wait()
