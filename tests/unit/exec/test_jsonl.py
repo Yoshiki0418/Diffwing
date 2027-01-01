@@ -10,7 +10,7 @@ from diffwing.exec.jsonl import write_jsonl
 def test_utf8_one_line_per_event_flushed_immediately() -> None:
     text = '1 行目\r\n"引用"\n2 行目'
     event = ItemCompletedEvent(
-        schema_version="1.0",
+        schema_version="2.0",
         type="item.completed",
         thread_id="h",
         turn_id="t",

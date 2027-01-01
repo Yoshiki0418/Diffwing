@@ -12,6 +12,10 @@ class TurnState:
     thread_id: str
     turn_id: str
     task: asyncio.Task[None] | None = field(init=False, default=None)
+    # 応答待ちだけを中断し、Turn 本体には終了の記録を任せる。
+    response_task: asyncio.Task[str | None] | None = field(init=False, default=None)
+    cancel_requested: bool = field(init=False, default=False)
+    answer_committed: bool = field(init=False, default=False)
     event_log: EventLog = field(init=False)
 
     def __post_init__(self) -> None:

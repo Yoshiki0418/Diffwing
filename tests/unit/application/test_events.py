@@ -24,6 +24,7 @@ ANSWER = {
         "duration_ms": 2,
     },
 }
+CANCELLED = {"item_id": "i", "status": "cancelled", "completed_at_ms": 12, "duration_ms": 2}
 END = {
     "type": "turn.completed",
     "seq": 4,
@@ -44,6 +45,7 @@ END = {
         START,
         {"type": "item.started", "seq": 2, "data": {"item_id": "i", "started_at_ms": 10}},
         ANSWER,
+        {**ANSWER, "data": CANCELLED},
         END,
     ],
 )
@@ -76,6 +78,20 @@ def test_failure_requires_error_information(payload: dict[str, object]) -> None:
         event["data"].pop(name, None)
     with pytest.raises(ValidationError):
         EVENT.validate_python(event)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"text": "回答"},
+        {"phase": "final_answer"},
+        {"sources": ["README.md"]},
+        {"error": {"code": "response_failed", "message": "失敗"}},
+    ],
+)
+def test_cancelled_item_rejects_answer_content_and_errors(extra: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        EVENT.validate_python({**HEADER, **ANSWER, "data": {**CANCELLED, **extra}})
 
 
 def test_history_cannot_be_changed_through_a_returned_event() -> None:

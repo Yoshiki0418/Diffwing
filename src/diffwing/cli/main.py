@@ -14,7 +14,10 @@ app = typer.Typer(
 
 @app.callback(invoke_without_command=True)
 def root(ctx: typer.Context) -> None:
-    """引数なしで対話します。/new で新しい会話、/exit または Ctrl+D で終了します。"""
+    """引数なしで対話します。実行中は Ctrl+C で中断を確認します。
+
+    /new で新しい会話、/exit または Ctrl+D で終了します。
+    """
     if ctx.invoked_subcommand is not None:
         return
 
@@ -53,7 +56,10 @@ def exec_command(
         bool, typer.Option("--json", help="進捗と固定応答を JSON Lines で出力します（必須）。")
     ] = False,
 ) -> None:
-    """信頼済みの作業場所で1件実行します。依頼文と併用した標準入力は補足資料です。"""
+    """信頼済みの作業場所で1件実行します。依頼文と併用した標準入力は補足資料です。
+
+    実行中は Ctrl+C で確認せずに中断を要求します。
+    """
     if not json_output:
         typer.echo("exec には --json が必要です。", err=True)
         raise typer.Exit(code=2)

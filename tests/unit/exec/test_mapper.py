@@ -20,7 +20,7 @@ def test_start_does_not_expose_internal_fields() -> None:
         debug="private",
     )
     assert map_event(event).model_dump(mode="json") == {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "thread_id": "h",
         "turn_id": "t",
         "seq": 1,

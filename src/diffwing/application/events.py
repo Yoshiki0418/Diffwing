@@ -60,6 +60,9 @@ class ItemCompletedData(EventModel):
         if self.status == ItemStatus.SUCCEEDED:
             if self.text is None or self.error is not None:
                 raise ValueError("A successful answer requires text and no error")
+        elif self.status == ItemStatus.CANCELLED:
+            if self.text is not None or self.phase is not None or self.sources or self.error:
+                raise ValueError("A cancelled answer cannot have content or an error")
         elif self.error is None or self.text is not None or self.phase is not None or self.sources:
             raise ValueError("A failed answer requires an error and no answer content")
         return self

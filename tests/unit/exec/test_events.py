@@ -7,7 +7,7 @@ from diffwing.exec.events import PublicEvent
 
 EVENT = TypeAdapter(PublicEvent)
 START = {
-    "schema_version": "1.0",
+    "schema_version": "2.0",
     "thread_id": "h",
     "turn_id": "t",
     "seq": 1,
@@ -20,7 +20,8 @@ START = {
 @pytest.mark.parametrize(
     "change",
     [
-        {"schema_version": "2.0"},
+        {"schema_version": "1.0"},
+        {"schema_version": "3.0"},
         {"seq": 0},
         {"seq": True},
         {"turn_id": " "},
@@ -40,3 +41,30 @@ def test_immutable_header_and_data() -> None:
     for target, name in [(event, "seq"), (event.data, "request_id")]:
         with pytest.raises(ValidationError):
             setattr(target, name, "changed")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"text": "late"},
+        {"phase": "final_answer"},
+        {"sources": ["README.md"]},
+        {"error": {"code": "failed", "message": "失敗"}},
+    ],
+)
+def test_cancelled_item_cannot_publish_answer_or_error(extra: dict[str, object]) -> None:
+    cancelled = {
+        "item_id": "i",
+        "item_type": "agent_message",
+        "status": "cancelled",
+        "completed_at_ms": 12,
+        "duration_ms": 1,
+        "text": None,
+        "phase": None,
+        "sources": [],
+        "error": None,
+    }
+    item = {**START, "type": "item.completed", "seq": 3, "data": cancelled}
+    EVENT.validate_python(item)
+    with pytest.raises(ValidationError):
+        EVENT.validate_python({**item, "data": {**cancelled, **extra}})
