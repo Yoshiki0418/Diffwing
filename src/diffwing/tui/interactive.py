@@ -6,22 +6,27 @@ from typing import TextIO
 
 from pydantic import ValidationError
 
-from diffwing.application import AgentService, StartTurnRequest
+from diffwing.application import AgentService, StartTurnRequest, WorkspaceContext
 from diffwing.application.enums import MessagePhase, TurnStatus
 from diffwing.cli.interrupt import on_interrupt
+from diffwing.cli.workspace import resolve_workspace_context
 
 from .interrupt import InterruptPrompt
 
 
 async def _run_turn(
-    service: AgentService, request: StartTurnRequest, stdin: TextIO, stdout: TextIO
+    service: AgentService,
+    request: StartTurnRequest,
+    context: WorkspaceContext,
+    stdin: TextIO,
+    stdout: TextIO,
 ) -> tuple[str, str] | None:
     """次の入力に引き継ぐ会話 ID と、回答または中断の通知を返す。"""
     answer = None
     result = None
     with ExitStack() as cleanup:
         bind = cleanup.enter_context(on_interrupt())
-        turn_id = await service.start_turn(request)
+        turn_id = await service.start_turn(request, context=context)
         prompt = InterruptPrompt(stdin, stdout, lambda: service.cancel(turn_id))
         cleanup.callback(prompt.close)
         bind(prompt.interrupt)
@@ -49,6 +54,9 @@ def run_interactive(
     stderr: TextIO,
 ) -> int:
     """同じ会話で1行ずつ処理する。/new の次の依頼から新しい会話に切り替える。"""
+    context = resolve_workspace_context(stderr)
+    if context is None:
+        return 2
     thread_id = None
     terminal = stdin.isatty() and stdout.isatty()
     if terminal:
@@ -85,11 +93,17 @@ def run_interactive(
 
             # コマンド判定に使った strip 済みの文字列ではコードの字下げが失われる。
             try:
-                request = StartTurnRequest(thread_id=thread_id, prompt=line.rstrip("\r\n"))
+                request = StartTurnRequest(
+                    thread_id=thread_id,
+                    workspace_id=context.workspace_id,
+                    prompt=line.rstrip("\r\n"),
+                )
             except ValidationError:
                 print("依頼文を読み取れませんでした。", file=stderr)
                 return 2
-            result = runner.run(_run_turn(service, request, stdin, stdout))
+            if resolve_workspace_context(stderr, expected=context) is None:
+                return 2
+            result = runner.run(_run_turn(service, request, context, stdin, stdout))
             if result is None:
                 print("回答を取得できませんでした。", file=stderr)
                 return 1

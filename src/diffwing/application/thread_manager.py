@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from .thread_state import ThreadState
+from .workspace_context import WorkspaceContext
 
 
 class ThreadManager:
@@ -16,17 +17,17 @@ class ThreadManager:
 
     @contextmanager
     def link_turn(
-        self, turn_id: str, *, thread_id: str | None, workspace_id: str | None
+        self, turn_id: str, *, thread_id: str | None, context: WorkspaceContext
     ) -> Iterator[ThreadState]:
         """会話に依頼を関連付ける。受付に失敗した場合は今回の登録だけを戻す。"""
         if thread_id is None:
             thread_id = f"thread_{uuid4().hex}"
         thread = self._threads.get(thread_id)
         if thread is None:
-            thread = ThreadState(thread_id=thread_id, workspace_id=workspace_id)
+            thread = ThreadState(thread_id=thread_id, context=context)
             self._threads[thread_id] = thread
-        elif thread.workspace_id != workspace_id:
-            raise ValueError("Thread belongs to a different workspace")
+        elif thread.context != context:
+            raise ValueError("Thread belongs to a different owner or workspace")
 
         position = len(thread.turn_ids)
         thread.turn_ids.append(turn_id)

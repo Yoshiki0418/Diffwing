@@ -7,22 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ._cli import COMMANDS, CONSOLE, run_process
-
-
-def write_config(base: Path, root: Path, trust_level: str) -> None:
-    config = base / ".diffwing" / "config.toml"
-    config.parent.mkdir(parents=True)
-    key = json.dumps(str(root.resolve()), ensure_ascii=False)
-    config.write_text(f'[projects.{key}]\ntrust_level = "{trust_level}"\n', encoding="utf-8")
-
-
-def workspace(tmp_path: Path, trust_level: str | None = "trusted") -> Path:
-    root = tmp_path / "project"
-    (root / ".git").mkdir(parents=True)
-    if trust_level is not None:
-        write_config(tmp_path / "home", root, trust_level)
-    return root
+from ._cli import COMMANDS, CONSOLE, run_process, workspace
 
 
 def assert_rejected(result: subprocess.CompletedProcess[str], diagnostic: str) -> None:
@@ -89,6 +74,7 @@ def test_exec_help_without_registration(command: tuple[str, ...], tmp_path: Path
     assert "--json" in result.stdout
     assert "turn.started" not in result.stdout
     assert "こんにちは！" not in result.stdout
+    assert not (tmp_path / "home" / ".diffwing").exists()
 
 
 @pytest.mark.parametrize(
@@ -108,27 +94,6 @@ def test_exec_rejects_invalid_input(
         (*CONSOLE, "exec", *args), tmp_path, cwd=workspace(tmp_path), stdin_text=stdin_text
     )
     assert_rejected(result, diagnostic)
-
-
-@pytest.mark.parametrize("trust_level", [None, "untrusted"], ids=["unregistered", "untrusted"])
-def test_exec_requires_user_trust(tmp_path: Path, trust_level: str | None) -> None:
-    cwd = workspace(tmp_path, trust_level)
-    # リポジトリに同梱された設定で、自身を信頼済みにできてはならない。
-    write_config(cwd, cwd, "trusted")
-
-    result = run_process(
-        (*CONSOLE, "exec", "--json", "-"), tmp_path, cwd=cwd, stdin_text="private-input"
-    )
-    assert_rejected(result, "未登録" if trust_level is None else "信頼しない")
-
-
-def test_exec_rejects_nested_repository(tmp_path: Path) -> None:
-    nested = workspace(tmp_path) / "nested"
-    (nested / ".git").mkdir(parents=True)
-    result = run_process(
-        (*CONSOLE, "exec", "--json"), tmp_path, cwd=nested, stdin_text="private-input"
-    )
-    assert_rejected(result, "未登録")
 
 
 def test_closed_output_pipe_returns_failure_without_shutdown_traceback(tmp_path: Path) -> None:

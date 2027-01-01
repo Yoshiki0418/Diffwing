@@ -18,6 +18,7 @@ from .requests import StartTurnRequest
 from .thread_manager import ThreadManager
 from .turn_registry import TurnRegistry
 from .turn_state import TurnState
+from .workspace_context import WorkspaceContext
 
 type Responder = Callable[[StartTurnRequest], Awaitable[str]]
 
@@ -36,14 +37,19 @@ class AgentService:
         self._thread_manager = thread_manager if thread_manager is not None else ThreadManager()
         self._turn_registry = turn_registry if turn_registry is not None else TurnRegistry()
 
-    async def start_turn(self, request: StartTurnRequest) -> str:
+    async def start_turn(self, request: StartTurnRequest, *, context: WorkspaceContext) -> str:
         """応答の完了を待たず、購読に使う ID を返す。"""
         if not isinstance(request, StartTurnRequest):
             raise TypeError("start_turn requires a StartTurnRequest")
+        if not isinstance(context, WorkspaceContext):
+            raise TypeError("start_turn requires a WorkspaceContext")
+        # 依頼中の作業場所は照合にだけ使い、会話の所属は起動元の確認結果で決める。
+        if request.workspace_id is not None and request.workspace_id != context.workspace_id:
+            raise ValueError("Request belongs to a different workspace")
         turn_id = f"turn_{uuid4().hex}"
         # 会話への関連付けから実行予約まで、他の依頼に処理を渡さない。
         with self._thread_manager.link_turn(
-            turn_id, thread_id=request.thread_id, workspace_id=request.workspace_id
+            turn_id, thread_id=request.thread_id, context=context
         ) as thread:
             state = TurnState(thread_id=thread.thread_id, turn_id=turn_id)
             self._turn_registry.register_turn(state)

@@ -2,29 +2,33 @@
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator
 from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 
 import pytest
 
-from diffwing.application import AgentService, ContextItem, StartTurnRequest, TurnEvent
+from diffwing.application import (
+    AgentService,
+    ContextItem,
+    StartTurnRequest,
+    TurnEvent,
+    WorkspaceContext,
+)
 from diffwing.exec.runner import run_exec
 from diffwing.providers.mock.fixed import fixed_response
 from diffwing.tui.interactive import run_interactive
+
+from ._cli import register_workspace, workspace
 
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
-    settings = home / ".diffwing"
-    settings.mkdir(parents=True)
-    root = tmp_path.resolve() / "project"
+    root = workspace(tmp_path).resolve()
     cwd = root / "src"
-    cwd.mkdir(parents=True)
-    (settings / "config.toml").write_text(
-        f'[projects."{root}"]\ntrust_level = "trusted"\n', encoding="utf-8"
-    )
+    cwd.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(cwd)
     return root
@@ -60,7 +64,7 @@ def test_same_prompt_reaches_both_modes_but_only_exec_passes_context(project: Pa
     assert first.prompt == second.prompt == prompt
     assert first.context_items == ()
     assert second.context_items == (ContextItem(source="stdin", content=log),)
-    assert second.workspace_id == str(project)
+    assert first.workspace_id == second.workspace_id == str(project)
     start, item, result, end = [json.loads(line) for line in events.getvalue().splitlines()]
     assert start["data"]["request_id"] == second.request_id
     assert item["data"]["item_id"] == result["data"]["item_id"]
@@ -70,8 +74,50 @@ def test_same_prompt_reaches_both_modes_but_only_exec_passes_context(project: Pa
     assert errors.getvalue() == ""
 
 
+@pytest.mark.parametrize("uid", [0, 1001])
+def test_context_comes_from_process_and_physical_root(
+    project: Path, monkeypatch: pytest.MonkeyPatch, uid: int
+) -> None:
+    contexts: list[WorkspaceContext] = []
+
+    class RecordContext(AgentService):
+        async def start_turn(self, request: StartTurnRequest, *, context: WorkspaceContext) -> str:
+            contexts.append(context)
+            return await super().start_turn(request, context=context)
+
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+    for name in ("USER", "LOGNAME", "UID"):
+        monkeypatch.setenv(name, "9999")
+    forged = '{"owner_uid":9999,"workspace_id":"/elsewhere"}'
+    out, err = StringIO(), StringIO()
+    monkeypatch.chdir(project)
+    assert (
+        run_interactive(
+            service=RecordContext(fixed_response), stdin=StringIO(forged), stdout=out, stderr=err
+        )
+        == 0
+    )
+    alias = project.parent / "alias"
+    alias.symlink_to(project / "src", target_is_directory=True)
+    monkeypatch.chdir(alias)
+    assert (
+        run_exec(
+            service=RecordContext(fixed_response),
+            prompt=forged,
+            stdin=StringIO(forged),
+            stdout=out,
+            stderr=err,
+        )
+        == 0
+    )
+
+    assert contexts == [WorkspaceContext(owner_uid=uid, workspace_id=str(project))] * 2
+    assert err.getvalue() == ""
+    assert "owner_uid" not in out.getvalue() and str(project) not in out.getvalue()
+
+
 class NoStart(AgentService):
-    async def start_turn(self, request: StartTurnRequest) -> str:
+    async def start_turn(self, request: StartTurnRequest, *, context: WorkspaceContext) -> str:
         pytest.fail("受付拒否のはずの依頼で Turn を開始した")
 
 
@@ -93,8 +139,9 @@ def test_interrupt_while_reading_input_has_no_turn_or_events() -> None:
     assert out.getvalue() == err.getvalue() == ""
 
 
-@pytest.mark.parametrize("case", ["empty", "unregistered", "untrusted", "invalid-config"])
-def test_rejected_before_turn_creation(project: Path, case: str) -> None:
+@pytest.mark.parametrize("mode", ["interactive", "exec"])
+@pytest.mark.parametrize("case", ["unregistered", "untrusted", "invalid-config"])
+def test_rejected_before_reading_input(project: Path, mode: str, case: str) -> None:
     path = Path.home() / ".diffwing/config.toml"
     if case == "unregistered":
         path.unlink()
@@ -103,17 +150,74 @@ def test_rejected_before_turn_creation(project: Path, case: str) -> None:
     elif case == "invalid-config":
         path.write_text("[invalid-config-private", encoding="utf-8")
 
+    stdin, out, err = StringIO("private"), StringIO(), StringIO()
+    service = NoStart(fixed_response)
+    if mode == "interactive":
+        code = run_interactive(service=service, stdin=stdin, stdout=out, stderr=err)
+    else:
+        code = run_exec(service=service, prompt="-", stdin=stdin, stdout=out, stderr=err)
+    assert stdin.tell() == 0
+    assert code == 2
+    assert out.getvalue() == ""
+    assert err.getvalue() and "private" not in err.getvalue()
+
+
+@pytest.mark.usefixtures("project")
+def test_exec_rechecks_trust_after_reading_the_pipe() -> None:
+    class RevokeOnRead(StringIO):
+        def read(self, size: int | None = -1) -> str:
+            (Path.home() / ".diffwing/config.toml").unlink()
+            return super().read(size)
+
     out, err = StringIO(), StringIO()
     code = run_exec(
         service=NoStart(fixed_response),
         prompt="-",
-        stdin=StringIO("　\n" if case == "empty" else "private"),
+        stdin=RevokeOnRead("private"),
         stdout=out,
         stderr=err,
     )
-    assert code == 2
-    assert out.getvalue() == ""
-    assert err.getvalue() and "private" not in err.getvalue()
+    assert code == 2 and out.getvalue() == ""
+    assert "未登録" in err.getvalue()
+
+
+@pytest.mark.usefixtures("project")
+@pytest.mark.parametrize("change", ["owner", "root", "denied"])
+def test_interactive_rechecks_context_for_each_request(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(os, "geteuid", lambda: 1001)
+
+    async def change_context(request: StartTurnRequest) -> str:
+        calls.append(request.prompt)
+        if change == "owner":
+            monkeypatch.setattr(os, "geteuid", lambda: 1002)
+        else:
+            level = "trusted" if change == "root" else "untrusted"
+            register_workspace(Path.home(), Path.cwd(), level)
+        return "回答"
+
+    out, err = StringIO(), StringIO()
+    code = run_interactive(
+        service=AgentService(change_context),
+        stdin=StringIO("最初\n/new\n続き\n"),
+        stdout=out,
+        stderr=err,
+    )
+    assert calls == ["最初"]
+    assert code == 2 and out.getvalue() == "回答\n"
+    assert ("信頼しない" if change == "denied" else "変わりました") in err.getvalue()
+
+
+@pytest.mark.usefixtures("project")
+def test_empty_input_rejected_before_turn_creation() -> None:
+    out, err = StringIO(), StringIO()
+    code = run_exec(
+        service=NoStart(fixed_response), prompt="-", stdin=StringIO("　\n"), stdout=out, stderr=err
+    )
+    assert code == 2 and out.getvalue() == ""
+    assert "依頼" in err.getvalue()
 
 
 @pytest.mark.usefixtures("project")

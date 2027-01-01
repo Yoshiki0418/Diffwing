@@ -14,7 +14,7 @@ app = typer.Typer(
 
 @app.callback(invoke_without_command=True)
 def root(ctx: typer.Context) -> None:
-    """引数なしで対話します。実行中は Ctrl+C で中断を確認します。
+    """信頼済みの作業場所で、引数なしで対話します。実行中は Ctrl+C で中断を確認します。
 
     /new で新しい会話、/exit または Ctrl+D で終了します。
     """

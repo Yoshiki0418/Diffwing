@@ -11,13 +11,15 @@ from time import monotonic
 
 import pytest
 
-from ._cli import run_process
+from ._cli import run_process, workspace
 
 COMMAND = (sys.executable, str(Path(__file__).with_name("_interrupt_cli.py")))
 
 
 def test_interrupt_during_acceptance_keeps_next_piped_command(tmp_path: Path) -> None:
-    result = run_process(COMMAND, tmp_path, stdin_text="early\nnext\n/exit\n")
+    result = run_process(
+        COMMAND, tmp_path, cwd=workspace(tmp_path), stdin_text="early\nnext\n/exit\n"
+    )
     assert result.returncode == 0 and result.stderr == ""
     assert result.stdout == "処理を中断しました。\nこんにちは！\n"
 
@@ -26,14 +28,7 @@ def test_interrupt_during_acceptance_keeps_next_piped_command(tmp_path: Path) ->
 def test_exec_interrupt_exits_130_with_one_terminal_and_no_prompt(
     tmp_path: Path, prompt: str
 ) -> None:
-    settings = tmp_path / "home" / ".diffwing"
-    settings.mkdir(parents=True)
-    root = tmp_path / "project"
-    (settings / "config.toml").write_text(
-        f'[projects.{json.dumps(str(root.resolve()))}]\ntrust_level = "trusted"\n',
-        encoding="utf-8",
-    )
-    result = run_process((*COMMAND, "exec", "--json", prompt), tmp_path)
+    result = run_process((*COMMAND, "exec", "--json", prompt), tmp_path, cwd=workspace(tmp_path))
 
     assert result.returncode == 130, result.stderr
     assert result.stderr == ""
@@ -75,8 +70,8 @@ def test_interrupt_and_continue_conversation(tmp_path: Path, choice: str) -> Non
         os.fdopen(slave, "r+b", buffering=0),
         subprocess.Popen(
             COMMAND,
-            cwd=tmp_path,
-            env={"HOME": str(tmp_path), "PYTHONUTF8": "1"},
+            cwd=workspace(tmp_path),
+            env={"HOME": str(tmp_path / "home"), "PYTHONUTF8": "1"},
             stdin=slave,
             stdout=slave,
             stderr=subprocess.PIPE,

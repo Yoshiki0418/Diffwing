@@ -2,8 +2,10 @@
 
 import asyncio
 
-from diffwing.application import AgentService, StartTurnRequest
+from diffwing.application import AgentService, StartTurnRequest, WorkspaceContext
 from diffwing.providers.mock.fixed import fixed_response
+
+CONTEXT = WorkspaceContext(owner_uid=1001, workspace_id="/repo")
 
 
 async def test_fixed_response_and_replay_from_cursor() -> None:
@@ -11,7 +13,7 @@ async def test_fixed_response_and_replay_from_cursor() -> None:
     request = StartTurnRequest(request_id="req_a", prompt="挨拶してください")
 
     async with asyncio.timeout(5):
-        turn_id = await service.start_turn(request)
+        turn_id = await service.start_turn(request, context=CONTEXT)
         events = [event async for event in service.watch(turn_id)]
         remaining = [event async for event in service.watch(turn_id, after_seq=2)]
         exhausted = [event async for event in service.watch(turn_id, after_seq=4)]
@@ -33,14 +35,20 @@ async def test_fixed_response_and_replay_from_cursor() -> None:
 async def test_continuing_and_starting_threads_keep_turn_histories_separate() -> None:
     service = AgentService(responder=fixed_response)
     async with asyncio.timeout(5):
-        first_id = await service.start_turn(StartTurnRequest(request_id="req_a", prompt="最初"))
+        first_id = await service.start_turn(
+            StartTurnRequest(request_id="req_a", prompt="最初"), context=CONTEXT
+        )
         first = [event async for event in service.watch(first_id)]
         thread_id = first[0].thread_id
+        # 同じ所有者と作業場所を再び解決した場合も同じ会話を継続できる。
         second_id = await service.start_turn(
-            StartTurnRequest(request_id="req_b", prompt="続き", thread_id=thread_id)
+            StartTurnRequest(request_id="req_b", prompt="続き", thread_id=thread_id),
+            context=WorkspaceContext(owner_uid=1001, workspace_id="/repo"),
         )
         second = [event async for event in service.watch(second_id)]
-        third_id = await service.start_turn(StartTurnRequest(request_id="req_c", prompt="別の話題"))
+        third_id = await service.start_turn(
+            StartTurnRequest(request_id="req_c", prompt="別の話題"), context=CONTEXT
+        )
         third = [event async for event in service.watch(third_id)]
         replay = [event async for event in service.watch(first_id)]
 
@@ -67,7 +75,9 @@ async def test_failure_reaches_live_and_late_watchers_without_exception_text() -
 
     service = AgentService(responder=fail)
     async with asyncio.timeout(5):
-        turn_id = await service.start_turn(StartTurnRequest(request_id="req_a", prompt="失敗例"))
+        turn_id = await service.start_turn(
+            StartTurnRequest(request_id="req_a", prompt="失敗例"), context=CONTEXT
+        )
         stream = service.watch(turn_id)
         # 先頭の 2 件を受け取った時点で失敗を発生させる。
         try:
@@ -100,10 +110,10 @@ async def test_interleaved_turns_keep_separate_histories() -> None:
     a = StartTurnRequest(request_id="req_a", prompt="先に開始")
     b = StartTurnRequest(request_id="req_b", prompt="先に終了")
     async with asyncio.timeout(5):
-        first_id = await service.start_turn(a)
+        first_id = await service.start_turn(a, context=CONTEXT)
         try:
             await first_running.wait()
-            second_id = await service.start_turn(b)
+            second_id = await service.start_turn(b, context=CONTEXT)
             second = [event async for event in service.watch(second_id)]
         finally:
             release_first.set()
