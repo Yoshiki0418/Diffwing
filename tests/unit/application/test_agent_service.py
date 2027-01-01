@@ -1,10 +1,12 @@
 """応答の完了を明示的に制御し、受付と後始末を検査する。"""
 
 import asyncio
+import inspect
+from types import CoroutineType
 
 import pytest
 
-from diffwing.application import AgentService, StartTurnRequest
+from diffwing.application import AgentService, CancelResult, StartTurnRequest, TurnNotFoundError
 from diffwing.application.enums import MessagePhase, TurnStatus
 from diffwing.application.event_log import EventData, EventLog
 from diffwing.application.events import TurnCompletedEvent
@@ -63,8 +65,10 @@ async def test_turn_not_owned_by_this_service_is_unknown() -> None:
     owner = AgentService(responder=fixed_response)
     other = AgentService(responder=fixed_response)
     turn_id = await owner.start_turn(StartTurnRequest(prompt="挨拶"))
-    with pytest.raises(KeyError):
+    with pytest.raises(TurnNotFoundError):
         other.watch(turn_id)
+    with pytest.raises(TurnNotFoundError):
+        other.cancel(turn_id)
     async with asyncio.timeout(3):
         assert len([event async for event in owner.watch(turn_id)]) == 4
 
@@ -84,7 +88,10 @@ async def test_thread_keeps_ids_in_start_order_even_when_second_finishes_first()
         first = await service.start_turn(StartTurnRequest(prompt="先", thread_id="a"))
         try:
             second = await service.start_turn(StartTurnRequest(prompt="後", thread_id="a"))
-            assert len([event async for event in service.watch(second)]) == 4
+            history = [event async for event in service.watch(second)]
+            assert len(history) == 4
+            assert service.cancel(second) is CancelResult.ALREADY_COMPLETED
+            assert [event async for event in service.watch(second)] == history
             assert turns.get_turn(first).status == TurnStatus.IN_PROGRESS
         finally:
             release.set()
@@ -92,7 +99,7 @@ async def test_thread_keeps_ids_in_start_order_even_when_second_finishes_first()
 
     assert threads.get_thread("a").turn_ids == [first, second]
     turns.remove_turn(first)
-    with pytest.raises(KeyError):
+    with pytest.raises(TurnNotFoundError):
         service.watch(first)
     assert threads.get_thread("a").turn_ids == [first, second]
     assert turns.get_turn(second).status == TurnStatus.SUCCEEDED
@@ -133,13 +140,44 @@ async def test_task_creation_failure_rolls_back_the_registration(
             await service.start_turn(request)
     with pytest.raises(KeyError):
         threads.get_thread("a")
-    with pytest.raises(KeyError):
+    with pytest.raises(TurnNotFoundError):
         turns.get_turn(rejected[0])
 
     turn_id = await service.start_turn(request)
     async with asyncio.timeout(3):
         assert len([event async for event in service.watch(turn_id)]) == 4
     assert threads.get_thread("a").turn_ids == [turn_id]
+
+
+async def test_response_task_creation_failure_closes_coroutine_and_ends_watch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_task = asyncio.create_task
+    rejected: list[CoroutineType] = []
+    reports: list[dict[str, object]] = []
+
+    def reject_response(coroutine: CoroutineType) -> None:
+        # 履歴の欠落を通知する abort 用の Task は通常どおり作成する。
+        monkeypatch.setattr(asyncio, "create_task", create_task)
+        rejected.append(coroutine)
+        raise RuntimeError("response task rejected")
+
+    turns = TurnRegistry()
+    service = AgentService(fixed_response, turn_registry=turns)
+    monkeypatch.setattr(asyncio.get_running_loop(), "call_exception_handler", reports.append)
+    async with asyncio.timeout(3):
+        turn_id = await service.start_turn(StartTurnRequest(prompt="応答開始失敗"))
+        monkeypatch.setattr(asyncio, "create_task", reject_response)
+        stream = service.watch(turn_id)
+        assert (await anext(stream)).type == "turn.started"
+        assert (await anext(stream)).type == "item.started"
+        with pytest.raises(RuntimeError, match="incomplete"):
+            await anext(stream)
+
+    (response,) = rejected
+    assert inspect.getcoroutinestate(response) == inspect.CORO_CLOSED
+    assert turns.get_turn(turn_id).status == TurnStatus.FAILED
+    assert len(reports) == 1 and "RuntimeError" in str(reports[0]["message"])
 
 
 async def test_invalid_response_gives_a_single_failed_terminal_event() -> None:
@@ -155,6 +193,7 @@ async def test_invalid_response_gives_a_single_failed_terminal_event() -> None:
     assert terminals[0].data.status == TurnStatus.FAILED
     assert terminals[0].data.error is not None
     assert terminals[0].data.error.code == "response_failed"
+    assert service.cancel(turn_id) is CancelResult.ALREADY_COMPLETED
 
 
 async def test_interrupted_producer_does_not_leave_watchers_waiting() -> None:

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from time import monotonic_ns, time_ns
 from uuid import uuid4
 
-from .enums import ItemStatus, MessagePhase, TurnStatus
+from .enums import CancelResult, ItemStatus, MessagePhase, TurnStatus
 from .events import (
     ErrorInfo,
     ItemCompletedData,
@@ -62,6 +62,23 @@ class AgentService:
         """指定した Turn を購読する。未知の ID は受け付けない。"""
         return self._turn_registry.get_turn(turn_id).event_log.watch(after_seq)
 
+    def cancel(self, turn_id: str) -> CancelResult:
+        """同じイベントループで中断を受け付ける。完了は watch で通知する。"""
+        state = self._turn_registry.get_turn(turn_id)
+        if state.answer_committed or state.status not in (
+            TurnStatus.PENDING,
+            TurnStatus.IN_PROGRESS,
+        ):
+            return CancelResult.ALREADY_COMPLETED
+        if state.cancel_requested:
+            return CancelResult.ALREADY_CANCELLING
+
+        # 受付の判定からフラグの設定まで await を挟まない。実行前はフラグだけで止める。
+        state.cancel_requested = True
+        if state.response_task is not None:
+            state.response_task.cancel()
+        return CancelResult.ACCEPTED
+
     @staticmethod
     def _on_turn_done(state: TurnState, task: asyncio.Task[None]) -> None:
         state.release_task(task)
@@ -81,47 +98,76 @@ class AgentService:
                 started_at_ms=started_at_ms,
             )
         )
-        item_id = f"item_{uuid4().hex}"
-        item_ns = monotonic_ns()
-        await state.event_log.append(
-            ItemStartedData(item_id=item_id, started_at_ms=time_ns() // 1_000_000)
-        )
-        try:
-            text = await self._responder(request)
-        except Exception:  # noqa: BLE001 - 注入された応答処理の例外だけを安全な失敗に変換する。
-            text = None
-
         error = None
-        if not isinstance(text, str) or not text.strip():
-            text = None
-            error = ErrorInfo(code="response_failed", message="回答を生成できませんでした。")
-        answer = ItemCompletedData(
-            item_id=item_id,
-            status=ItemStatus.FAILED if error else ItemStatus.SUCCEEDED,
-            text=text,
-            phase=None if error else MessagePhase.FINAL_ANSWER,
-            error=error,
-            completed_at_ms=time_ns() // 1_000_000,
-            duration_ms=(monotonic_ns() - item_ns) // 1_000_000,
-        )
-        await state.event_log.append(answer)
-        # 固定応答はこの 1 件が最終回答。将来のツール単体の失敗はここで確定しない。
-        await self._finish_turn(state, started_at_ms, started_ns, answer.error)
+        if not state.cancel_requested:
+            answer = await self._run_item(state, request)
+            await state.event_log.append(answer)
+            error = answer.error
 
-    async def _finish_turn(
-        self,
-        state: TurnState,
-        started_at_ms: int,
-        started_ns: int,
-        error: ErrorInfo | None,
-    ) -> None:
+        if state.cancel_requested:
+            status, reason = TurnStatus.CANCELLED, "cancelled"
+        elif error is not None:
+            status, reason = TurnStatus.FAILED, error.code
+        else:
+            status, reason = TurnStatus.SUCCEEDED, "completed"
         await state.event_log.append(
             TurnCompletedData(
-                status=TurnStatus.FAILED if error else TurnStatus.SUCCEEDED,
-                reason_code=error.code if error else "completed",
+                status=status,
+                reason_code=reason,
                 error=error,
                 started_at_ms=started_at_ms,
                 completed_at_ms=time_ns() // 1_000_000,
                 duration_ms=(monotonic_ns() - started_ns) // 1_000_000,
             )
+        )
+
+    async def _respond(self, request: StartTurnRequest) -> str | None:
+        try:
+            return await self._responder(request)
+        except Exception:  # noqa: BLE001 - 注入された応答処理の例外だけを安全な失敗に変換する。
+            return None
+
+    async def _run_item(self, state: TurnState, request: StartTurnRequest) -> ItemCompletedData:
+        item_id = f"item_{uuid4().hex}"
+        item_ns = monotonic_ns()
+        await state.event_log.append(
+            ItemStartedData(item_id=item_id, started_at_ms=time_ns() // 1_000_000)
+        )
+        text = None
+        if not state.cancel_requested:
+            response = self._respond(request)
+            try:
+                state.response_task = asyncio.create_task(response)
+            except BaseException:
+                response.close()
+                raise
+            try:
+                text = await state.response_task
+            except asyncio.CancelledError:
+                if not state.cancel_requested:
+                    raise  # 内部 Task 自体の異常中断を利用者による取消として扱わない。
+            finally:
+                state.response_task = None
+
+        # 固定応答はこの Item が最終回答。結果の確定後は、記録中も取消を受けない。
+        # 応答側が中断を抑えて本文を返した場合でも、先に受理した取消を優先する。
+        error = None
+        if state.cancel_requested:
+            status = ItemStatus.CANCELLED
+            text = None
+        elif not isinstance(text, str) or not text.strip():
+            status = ItemStatus.FAILED
+            text = None
+            error = ErrorInfo(code="response_failed", message="回答を生成できませんでした。")
+        else:
+            status = ItemStatus.SUCCEEDED
+        state.answer_committed = not state.cancel_requested
+        return ItemCompletedData(
+            item_id=item_id,
+            status=status,
+            text=text,
+            phase=MessagePhase.FINAL_ANSWER if status == ItemStatus.SUCCEEDED else None,
+            error=error,
+            completed_at_ms=time_ns() // 1_000_000,
+            duration_ms=(monotonic_ns() - item_ns) // 1_000_000,
         )

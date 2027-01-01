@@ -3,6 +3,10 @@
 from .turn_state import TurnState
 
 
+class TurnNotFoundError(LookupError):
+    """この管理先に指定された Turn がない。"""
+
+
 class TurnRegistry:
     def __init__(self) -> None:
         self._turns: dict[str, TurnState] = {}
@@ -13,7 +17,10 @@ class TurnRegistry:
         self._turns[state.turn_id] = state
 
     def get_turn(self, turn_id: str) -> TurnState:
-        return self._turns[turn_id]
+        try:
+            return self._turns[turn_id]
+        except KeyError:
+            raise TurnNotFoundError("Unknown turn ID") from None
 
     def remove_turn(self, turn_id: str) -> None:
         """実行中のタスクを見失わないよう、終了後にだけ参照を外す。"""
