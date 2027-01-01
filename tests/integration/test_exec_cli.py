@@ -70,7 +70,7 @@ def test_exec_json(
         assert isinstance(start[key], str) and start[key]
         assert all(event[key] == start[key] for event in events)
     for event in events:
-        assert event["schema_version"] == "1.0"
+        assert event["schema_version"] == "2.0"
         assert isinstance(event["recorded_at_ms"], int)
     assert start["data"]["root_turn_id"] == start["turn_id"]
     assert item["data"]["item_id"] == answer["data"]["item_id"]

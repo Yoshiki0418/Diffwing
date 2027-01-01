@@ -43,7 +43,7 @@ class ItemCompletedData(_PublicModel):
     item_type: Literal["agent_message"]
     completed_at_ms: NonNegativeInt
     duration_ms: NonNegativeInt
-    status: Literal["succeeded", "failed"]
+    status: Literal["succeeded", "failed", "cancelled"]
     text: NonBlank | None
     phase: Literal["commentary", "partial_answer", "final_answer"] | None
     sources: tuple[str, ...]
@@ -54,6 +54,9 @@ class ItemCompletedData(_PublicModel):
         if self.status == "succeeded":
             if self.text is None or self.error is not None:
                 raise ValueError("A successful answer requires text and no error")
+        elif self.status == "cancelled":
+            if self.text is not None or self.phase is not None or self.sources or self.error:
+                raise ValueError("A cancelled answer cannot have content or an error")
         elif self.error is None or self.text is not None or self.phase is not None or self.sources:
             raise ValueError("A failed answer requires an error and no answer content")
         return self
@@ -78,7 +81,7 @@ class TurnCompletedData(_PublicModel):
 
 
 class _Header(_PublicModel):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["2.0"]
     thread_id: NonBlank
     turn_id: NonBlank
     seq: Annotated[int, Field(strict=True, ge=1)]

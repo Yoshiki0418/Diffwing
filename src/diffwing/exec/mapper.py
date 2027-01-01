@@ -8,7 +8,7 @@ from . import events as public
 
 
 class _Header(TypedDict):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["2.0"]
     thread_id: str
     turn_id: str
     seq: int
@@ -35,7 +35,7 @@ def _map_usage(usage: internal.TokenUsage | None) -> public.TokenUsage | None:
 
 def map_event(event: internal.TurnEvent) -> public.PublicEvent:
     header = _Header(
-        schema_version="1.0",
+        schema_version="2.0",
         thread_id=event.thread_id,
         turn_id=event.turn_id,
         seq=event.seq,
