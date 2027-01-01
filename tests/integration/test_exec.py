@@ -75,6 +75,24 @@ class NoStart(AgentService):
         pytest.fail("受付拒否のはずの依頼で Turn を開始した")
 
 
+@pytest.mark.usefixtures("project")
+def test_interrupt_while_reading_input_has_no_turn_or_events() -> None:
+    class InterruptedInput(StringIO):
+        def read(self, size: int | None = -1) -> str:
+            raise KeyboardInterrupt
+
+    out, err = StringIO(), StringIO()
+    code = run_exec(
+        service=NoStart(fixed_response),
+        prompt="-",
+        stdin=InterruptedInput(),
+        stdout=out,
+        stderr=err,
+    )
+    assert code == 130
+    assert out.getvalue() == err.getvalue() == ""
+
+
 @pytest.mark.parametrize("case", ["empty", "unregistered", "untrusted", "invalid-config"])
 def test_rejected_before_turn_creation(project: Path, case: str) -> None:
     path = Path.home() / ".diffwing/config.toml"

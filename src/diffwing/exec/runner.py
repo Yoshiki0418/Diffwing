@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from diffwing.application import AgentService, StartTurnRequest
 from diffwing.application.enums import TurnStatus
+from diffwing.cli.interrupt import on_interrupt
 from diffwing.config import load_config
 from diffwing.workspace import TrustLevel, WorkspaceResolver
 
@@ -18,12 +19,20 @@ from .mapper import map_event
 
 
 async def _stream_turn(service: AgentService, request: StartTurnRequest, stdout: TextIO) -> int:
-    turn_id = await service.start_turn(request)
-    async for event in service.watch(turn_id):
-        write_jsonl(map_event(event), stdout)
-        # 途中の Item が失敗しても、最終的な成否は Turn の終端で決まる。
-        if event.type == "turn.completed":
-            return 0 if event.data.status == TurnStatus.SUCCEEDED else 1
+    with on_interrupt() as bind:
+        turn_id = await service.start_turn(request)
+
+        def cancel() -> None:
+            service.cancel(turn_id)
+
+        bind(cancel)
+        async for event in service.watch(turn_id):
+            write_jsonl(map_event(event), stdout)
+            # 取消要求と正常終了が競合しても、記録された終端だけで決める。
+            if event.type == "turn.completed":
+                if event.data.status == TurnStatus.CANCELLED:
+                    return 130
+                return 0 if event.data.status == TurnStatus.SUCCEEDED else 1
     raise RuntimeError("Missing turn.completed")
 
 
@@ -50,6 +59,9 @@ def run_exec(
 
     try:
         request = resolve_input(prompt, stdin, workspace_id=str(workspace.root))
+    except KeyboardInterrupt:
+        # パイプからの入力待ちではまだ Turn がなく、JSONL に終端を補わない。
+        return 130
     except (OSError, UnicodeError, ValidationError):
         print("空白以外の文字を含む依頼を UTF-8 で指定してください。", file=stderr)
         return 2
