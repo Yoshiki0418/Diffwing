@@ -14,12 +14,15 @@ app = typer.Typer(
 
 @app.callback(invoke_without_command=True)
 def root(ctx: typer.Context) -> None:
-    """信頼済みの作業場所で、引数なしで対話します。実行中は Ctrl+C で中断を確認します。
+    """引数なしで対話します。未登録の作業場所では端末で信頼する範囲を確認します。
 
-    /new で新しい会話、/exit または Ctrl+D で終了します。
+    実行中は Ctrl+C で中断を確認します。/new で新しい会話、/exit または Ctrl+D で終了します。
     """
     if ctx.invoked_subcommand is not None:
         return
+    if sys.stdin is None or sys.stdout is None:
+        typer.echo("対話には標準入力と標準出力が必要です。", err=True)
+        raise typer.Exit(code=2)
 
     # --help や別のコマンドでは対話用の処理を読み込まない。
     from diffwing.application import AgentService
@@ -30,7 +33,7 @@ def root(ctx: typer.Context) -> None:
         service=AgentService(responder=fixed_response),
         stdin=sys.stdin,
         stdout=sys.stdout,
-        stderr=sys.stderr,
+        stderr=sys.stderr if sys.stderr is not None else StringIO(),
     )
     raise typer.Exit(code=status)
 

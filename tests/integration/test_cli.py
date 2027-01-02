@@ -19,6 +19,17 @@ def test_import_does_not_start_cli(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
+@pytest.mark.parametrize("stream", ["stdin", "stdout"])
+def test_missing_stream_does_not_offer_registration(tmp_path: Path, stream: str) -> None:
+    startup = f"import sys; sys.{stream} = None; from diffwing.cli.main import main; main()"
+    result = run_process((sys.executable, "-c", startup), tmp_path)
+
+    assert result.returncode == 2
+    assert not result.stdout
+    assert "標準入力と標準出力" in result.stderr and "Traceback" not in result.stderr
+    assert not (tmp_path / "home" / ".diffwing").exists()
+
+
 @pytest.mark.parametrize("command", COMMANDS)
 def test_help(command: tuple[str, ...], tmp_path: Path) -> None:
     result = run_process((*command, "--help"), tmp_path, stdin_text="挨拶してください\n")
