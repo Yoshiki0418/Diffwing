@@ -12,6 +12,7 @@ from diffwing.cli.interrupt import on_interrupt
 from diffwing.cli.workspace import resolve_workspace_context
 
 from .interrupt import InterruptPrompt
+from .trust_prompt import TrustPrompt
 
 
 async def _run_turn(
@@ -54,11 +55,12 @@ def run_interactive(
     stderr: TextIO,
 ) -> int:
     """同じ会話で1行ずつ処理する。/new の次の依頼から新しい会話に切り替える。"""
-    context = resolve_workspace_context(stderr)
+    terminal = stdin.isatty() and stdout.isatty()
+    confirm = TrustPrompt(stdin, stdout).confirm if terminal else None
+    context = resolve_workspace_context(stderr, confirm=confirm)
     if context is None:
         return 2
     thread_id = None
-    terminal = stdin.isatty() and stdout.isatty()
     if terminal:
         print("Diffwing  固定応答モード  /new で新しい会話  /exit で終了", file=stdout)
 

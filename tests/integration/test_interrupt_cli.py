@@ -2,16 +2,13 @@
 
 import json
 import os
-import select
 import signal
-import subprocess
 import sys
 from pathlib import Path
-from time import monotonic
 
 import pytest
 
-from ._cli import run_process, workspace
+from ._cli import read_until, run_process, terminal, workspace
 
 COMMAND = (sys.executable, str(Path(__file__).with_name("_interrupt_cli.py")))
 
@@ -51,53 +48,26 @@ def test_exec_interrupt_exits_130_with_one_terminal_and_no_prompt(
         assert data["text"] is data["phase"] is data["error"] is None
 
 
-def read_until(master: int, marker: bytes) -> str:
-    output = bytearray()
-    deadline = monotonic() + 5
-    while marker not in output:
-        assert select.select([master], [], [], max(0, deadline - monotonic()))[0], output
-        chunk = os.read(master, 4096)
-        assert chunk, output
-        output.extend(chunk)
-    return output.decode("utf-8")
-
-
 @pytest.mark.parametrize("choice", ["yes", "no", "finish-before-confirmation"])
 def test_interrupt_and_continue_conversation(tmp_path: Path, choice: str) -> None:
-    master, slave = os.openpty()
-    with (
-        os.fdopen(master, "r+b", buffering=0),
-        os.fdopen(slave, "r+b", buffering=0),
-        subprocess.Popen(
-            COMMAND,
-            cwd=workspace(tmp_path),
-            env={"HOME": str(tmp_path / "home"), "PYTHONUTF8": "1"},
-            stdin=slave,
-            stdout=slave,
-            stderr=subprocess.PIPE,
-        ) as process,
-    ):
-        try:
-            read_until(master, b"> ")
-            os.write(master, b"wait\n")
-            read_until(master, b"[Y/n]")
-            if choice == "yes":
-                os.write(master, b"\n")
-            else:
-                if choice == "no":
-                    os.write(master, b"n\n")
-                    read_until(master, b"\x1b[K")
-                process.send_signal(signal.SIGUSR1)
-            output = read_until(master, b"> ")
-            assert ("処理を中断しました。" in output) == (choice == "yes")
-            assert ("処理が完了しました" in output) == (choice != "yes")
-            assert "遅れた回答" not in output and "[Y/n]" not in output
+    with terminal(COMMAND, tmp_path, cwd=workspace(tmp_path)) as (master, process):
+        read_until(master, b"> ")
+        os.write(master, b"wait\n")
+        read_until(master, b"[Y/n]")
+        if choice == "yes":
+            os.write(master, b"\n")
+        else:
+            if choice == "no":
+                os.write(master, b"n\n")
+                read_until(master, b"\x1b[K")
+            process.send_signal(signal.SIGUSR1)
+        output = read_until(master, b"> ")
+        assert ("処理を中断しました。" in output) == (choice == "yes")
+        assert ("処理が完了しました" in output) == (choice != "yes")
+        assert "遅れた回答" not in output and "[Y/n]" not in output
 
-            os.write(master, b"next\n")
-            assert "こんにちは！" in read_until(master, b"> ")
-            os.write(master, b"/exit\n")
-            assert process.wait(timeout=5) == 0
-            assert process.stderr is not None and not process.stderr.read()
-        finally:
-            if process.poll() is None:
-                process.kill()
+        os.write(master, b"next\n")
+        assert "こんにちは！" in read_until(master, b"> ")
+        os.write(master, b"/exit\n")
+        assert process.wait(timeout=5) == 0
+        assert process.stderr is not None and not process.stderr.read()

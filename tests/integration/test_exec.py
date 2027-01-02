@@ -121,6 +121,37 @@ class NoStart(AgentService):
         pytest.fail("受付拒否のはずの依頼で Turn を開始した")
 
 
+@pytest.mark.parametrize("case", ["refuse", "corrupt", "save-error"])
+def test_unconfirmed_registration_never_consumes_a_request(
+    project: Path, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = Path.home() / ".diffwing/config.toml"
+    config.unlink()
+    stdin, out, err = StringIO("private\n"), StringIO(), StringIO()
+    monkeypatch.setattr(stdin, "isatty", lambda: True)
+    monkeypatch.setattr(out, "isatty", lambda: True)
+
+    def confirm(self: object, *, cwd: Path, root: Path) -> bool:
+        assert (cwd, root) == (project / "src", project)
+        if case == "corrupt":
+            config.write_text("[private", encoding="utf-8")
+        return case != "refuse"
+
+    def fail_replace(*args: object, **kwargs: object) -> None:
+        raise OSError("private")
+
+    monkeypatch.setattr("diffwing.tui.trust_prompt.TrustPrompt.confirm", confirm)
+    if case == "save-error":
+        monkeypatch.setattr(os, "replace", fail_replace)
+    status = run_interactive(service=NoStart(fixed_response), stdin=stdin, stdout=out, stderr=err)
+    assert status == 2 and stdin.tell() == 0
+    assert not out.getvalue() and err.getvalue() and "private" not in err.getvalue()
+    if case == "corrupt":
+        assert config.read_bytes() == b"[private"
+    else:
+        assert not config.exists()
+
+
 @pytest.mark.usefixtures("project")
 def test_interrupt_while_reading_input_has_no_turn_or_events() -> None:
     class InterruptedInput(StringIO):
