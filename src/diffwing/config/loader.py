@@ -18,17 +18,29 @@ def _project_root(value: str) -> Path:
     return root
 
 
-def load_config(path: Path) -> dict[Path, TrustLevel]:
+def read_config_text(path: Path) -> str | None:
     if not path.is_absolute():
         raise ValueError("設定ファイルには絶対パスを指定してください。")
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise ValueError("設定には通常ファイルを指定してください。")
-        with path.open("rb") as stream:
-            config = tomllib.load(stream)
+        info = path.lstat()
     except FileNotFoundError:
-        return {}
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None
+    # 既存のリンク先は読み取りだけを許す。リンク切れは未登録とみなさない。
+    if stat.S_ISLNK(info.st_mode):
+        info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("設定には通常ファイルを指定してください。")
+    return path.read_bytes().decode("utf-8")
+
+
+def load_config(path: Path) -> dict[Path, TrustLevel]:
+    return parse_config(read_config_text(path) or "")
+
+
+def parse_config(text: str) -> dict[Path, TrustLevel]:
+    try:
+        config = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
         raise ValueError("設定ファイルを読み取れません。") from None
 
     projects = config.get("projects", {})
